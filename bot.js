@@ -1,5 +1,6 @@
 require('dotenv').config();
 const http = require('http');
+const https = require('https');
 const { Client, GatewayIntentBits, ActivityType } = require('discord.js');
 
 // ============================================================
@@ -38,7 +39,7 @@ const client = new Client({
 });
 
 // ============================================================
-// 3. HTTP HEALTH CHECK (alleen 200 als bot écht ready is)
+// 3. HTTP HEALTH CHECK (503 als bot niet verbonden is)
 // ============================================================
 const server = http.createServer((req, res) => {
   if (client.isReady()) {
@@ -55,7 +56,45 @@ server.listen(PORT, () => {
 });
 
 // ============================================================
-// 4. DIAGNOSTISCHE EVENT LISTENERS
+// 4. TEST: is Discord API bereikbaar vanaf dit IP?
+// ============================================================
+function testDiscordReachability() {
+  return new Promise((resolve) => {
+    const req = https.get(
+      'https://discord.com/api/v10/gateway',
+      { timeout: 10000 },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => (data += chunk));
+        res.on('end', () => {
+          console.log(`🌐 Discord API test — status: ${res.statusCode}`);
+          if (res.statusCode === 429 || res.statusCode === 403) {
+            console.error('❌ Discord API blokkeert dit IP (Cloudflare 429/403).');
+            console.error('   Response (eerste 200 chars):', data.slice(0, 200));
+          } else if (res.statusCode === 200) {
+            console.log('✅ Discord API is bereikbaar vanaf dit IP.');
+          } else {
+            console.warn(`⚠️ Onverwachte status: ${res.statusCode}`);
+            console.warn('   Response:', data.slice(0, 200));
+          }
+          resolve({ status: res.statusCode, data: data.slice(0, 500) });
+        });
+      }
+    );
+    req.on('error', (err) => {
+      console.error('❌ Netwerkfout bij testen Discord API:', err.message);
+      resolve({ status: 0, error: err.message });
+    });
+    req.on('timeout', () => {
+      console.error('❌ Timeout bij testen Discord API.');
+      req.destroy();
+      resolve({ status: 0, error: 'timeout' });
+    });
+  });
+}
+
+// ============================================================
+// 5. DIAGNOSTISCHE EVENT LISTENERS
 // ============================================================
 client.on('error', (err) => {
   console.error('❌ Discord client error:', err.message);
@@ -83,7 +122,7 @@ client.on('shardResume', (id, replayed) => {
 });
 
 // ============================================================
-// 5. READY EVENT
+// 6. READY EVENT
 // ============================================================
 client.once('ready', () => {
   console.log('========================================');
@@ -105,7 +144,7 @@ client.once('ready', () => {
 });
 
 // ============================================================
-// 6. COMMANDS
+// 7. COMMANDS
 // ============================================================
 client.on('messageCreate', (message) => {
   if (message.author.bot) return;
@@ -115,40 +154,63 @@ client.on('messageCreate', (message) => {
   }
 
   if (message.content === '!status') {
-    message.reply(`📡 Status: **.gg/zwartwerkers**\n🟢 Online: ${client.isReady() ? 'ja' : 'nee'}\n🏓 Ping: ${client.ws.ping}ms`);
+    message.reply(
+      `📡 Status: **.gg/zwartwerkers**\n🟢 Online: ${client.isReady() ? 'ja' : 'nee'}\n🏓 Ping: ${client.ws.ping}ms`
+    );
   }
 });
 
 // ============================================================
-// 7. LOGIN MET UITGEBREIDE FOUTAFHANDELING
+// 8. STARTVOLGORDE: eerst testen, dan pas inloggen
 // ============================================================
-console.log('🔐 Bezig met inloggen bij Discord...');
+(async () => {
+  console.log('🔍 Stap 1: Discord API bereikbaarheid testen...');
+  const testResult = await testDiscordReachability();
 
-client.login(TOKEN)
-  .then(() => {
+  if (testResult.status === 429 || testResult.status === 403) {
+    console.error('🛑 Discord API blokkeert dit IP. Bot kan niet inloggen.');
+    console.error('   Dit is een platform/Cloudflare-probleem, geen codefout.');
+    console.error('   Oplossing: wacht 15-30 min of gebruik een andere host.');
+    // Niet crashen — laat Render herstarten via 503 health check
+    return;
+  }
+
+  console.log('🔐 Stap 2: Bezig met inloggen bij Discord...');
+
+  try {
+    await client.login(TOKEN);
     console.log('✅ login() resolved — wacht op ready event...');
-  })
-  .catch((err) => {
+  } catch (err) {
     console.error('========================================');
     console.error('❌ LOGIN MISLUKT');
     console.error('   Bericht:', err.message);
     console.error('   Code:', err.code);
+    console.error('   Stack:', err.stack?.split('\n').slice(0, 3).join('\n'));
     console.error('========================================');
 
-    if (err.message?.includes('invalid token')) {
-      console.error('💡 Oplossing: Reset je token in Discord Developer Portal en zet de nieuwe in Render Environment.');
-    } else if (err.message?.includes('disallowed intents')) {
-      console.error('💡 Oplossing: Zet "Message Content Intent" AAN in Discord Developer Portal → Bot → Privileged Gateway Intents.');
-    } else if (err.message?.includes('rate limit') || err.code === 429) {
-      console.error('💡 Oplossing: Cloudflare blokkeert mogelijk je IP. Wacht even en probeer opnieuw.');
+    const msg = err.message?.toLowerCase() || '';
+    if (msg.includes('invalid token') || msg.includes('token')) {
+      console.error('💡 Token klopt niet.');
+      console.error('   → Reset token in Discord Developer Portal → Bot → Reset Token');
+      console.error('   → Plak nieuwe token in Render → Environment → DISCORD_TOKEN');
+      console.error('   → Save Changes (Render herdeployt automatisch)');
+    } else if (msg.includes('disallowed intents')) {
+      console.error('💡 Message Content Intent staat uit.');
+      console.error('   → Developer Portal → Bot → Privileged Gateway Intents');
+      console.error('   → Zet "Message Content Intent" AAN → Save Changes');
+    } else if (msg.includes('1015') || msg.includes('rate limit') || err.code === 429) {
+      console.error('💡 Cloudflare blokkeert Render\'s uitgaande IP.');
+      console.error('   → Dit kan niet met code worden opgelost.');
+      console.error('   → Wacht 15-30 minuten en probeer opnieuw.');
+      console.error('   → Of overweeg een andere host (Oracle Cloud / betaalde Render).');
+    } else {
+      console.error('💡 Onbekende fout. Controleer de bovenstaande bericht en code.');
     }
-
-    // Niet direct afsluiten — laat Render herstarten via 503 health check
-    console.error('⚠️ Proces blijft draaien, maar bot is NIET online.');
-  });
+  }
+})();
 
 // ============================================================
-// 8. PROCES-FOUTAFHANDELING
+// 9. PROCES-FOUTAFHANDELING
 // ============================================================
 process.on('unhandledRejection', (err) => {
   console.error('⚠️ Unhandled rejection:', err);
@@ -159,7 +221,7 @@ process.on('uncaughtException', (err) => {
 });
 
 // ============================================================
-// 9. PERIODIEKE STATUS LOG (elke 5 min)
+// 10. PERIODIEKE STATUS LOG (elke 5 min)
 // ============================================================
 setInterval(() => {
   if (client.isReady()) {
