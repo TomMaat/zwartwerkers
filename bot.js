@@ -9,7 +9,7 @@ const PORT = process.env.PORT || 3000;
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Bot is alive ✅');
+  res.end('Bot is alive');
 });
 
 server.listen(PORT, () => {
@@ -17,7 +17,7 @@ server.listen(PORT, () => {
 });
 
 // ============================================================
-// 2. DISCORD BOT
+// 2. DISCORD BOT — presence direct in ClientOptions
 // ============================================================
 const client = new Client({
   intents: [
@@ -25,11 +25,25 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
   ],
+  presence: {
+    status: 'online',
+    activities: [
+      {
+        name: '.gg/zwartwerkers',
+        type: ActivityType.Playing,
+      },
+    ],
+  },
 });
 
+// ============================================================
+// 3. EVENTS
+// ============================================================
 client.once('ready', () => {
   console.log(`✅ Bot is online als ${client.user.tag}`);
+  console.log(`🆔 Bot ID: ${client.user.id}`);
 
+  // Vangnet: zet presence nogmaals (in geval Discord het initiële presence negeert)
   client.user.setPresence({
     activities: [
       {
@@ -56,7 +70,7 @@ client.on('messageCreate', (message) => {
 });
 
 // ============================================================
-// 3. DIAGNOSTIEK + LOGIN
+// 4. DIAGNOSTIEK + LOGIN
 // ============================================================
 console.log('🔑 Token aanwezig:', !!process.env.DISCORD_TOKEN);
 console.log('🔑 Token lengte:', process.env.DISCORD_TOKEN?.length || 0);
@@ -66,13 +80,19 @@ if (!process.env.DISCORD_TOKEN) {
   process.exit(1);
 }
 
-client.login(process.env.DISCORD_TOKEN).catch((err) => {
-  console.error('❌ Login mislukt:', err.message);
-  process.exit(1);
-});
+client
+  .login(process.env.DISCORD_TOKEN)
+  .then(() => {
+    console.log('✅ login() resolved — wacht op ready event...');
+  })
+  .catch((err) => {
+    console.error('❌ login() mislukt:', err.message);
+    console.error('❌ Foutcode:', err.code);
+    process.exit(1);
+  });
 
 // ============================================================
-// 4. FOUTAFHANDELING (voorkomt crashes)
+// 5. FOUTAFHANDELING
 // ============================================================
 process.on('unhandledRejection', (err) => {
   console.error('⚠️ Unhandled rejection:', err);
